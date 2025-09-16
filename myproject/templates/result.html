@@ -109,6 +109,32 @@
         <p>No lines to format.</p>
       {% endif %}
     </article>
+    <article class="card span-2">
+      <header><h3>Detected Items (Qty / Item / Price)</h3></header>
+      {% if result.structured_items and result.structured_items|length %}
+        <table class="items-table">
+          <thead>
+            <tr>
+              <th style="width:10%;">Qty</th>
+              <th>Description</th>
+              <th style="text-align:right; width:20%;">Price</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for it in result.structured_items %}
+              <tr>
+                <td>{{ it.qty }}</td>
+                <td>{{ it.description }}</td>
+                <td style="text-align:right;">{{ it.price }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p>No structured items detected.</p>
+      {% endif %}
+    </article>
+    <article class="card span-2">
       <header><h3>Items</h3></header>
       {% if result['items'] and result['items']|length %}
         <table class="items-table">

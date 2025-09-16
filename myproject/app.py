@@ -52,7 +52,9 @@ def upload():
         return render_template("upload.html", error=f"OCR failed: {exc}")
 
     # Build a simple two-column representation from raw lines
-    result["lines_2col"] = _format_lines_to_columns(result.get("raw_lines") or [])
+    raw_lines = result.get("raw_lines") or []
+    result["lines_2col"] = _format_lines_to_columns(raw_lines)
+    result["structured_items"] = _parse_structured_items(raw_lines)
 
     return render_template("result.html", result=result, image_path=str(save_path.relative_to(BASE_DIR)))
 
@@ -81,7 +83,9 @@ def api_ocr():
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": str(exc)}), 500
 
-    result["lines_2col"] = _format_lines_to_columns(result.get("raw_lines") or [])
+    raw_lines = result.get("raw_lines") or []
+    result["lines_2col"] = _format_lines_to_columns(raw_lines)
+    result["structured_items"] = _parse_structured_items(raw_lines)
 
     return jsonify(result)
 
@@ -123,6 +127,49 @@ def _format_lines_to_columns(lines: list[str]) -> dict:
             grouped["meta"].append({"left": left, "right": right})
 
     return grouped
+
+
+_QTY_RE = re.compile(r"^\d+(?:\.\d+)?$")
+
+
+def _parse_structured_items(lines: list[str]) -> list[dict]:
+    # Attempt to map sequences like: Qty / Item / Price header then repeating triples
+    cleaned = [ln.strip() for ln in lines if ln and ln.strip()]
+    # Remove header words scattered by OCR
+    headers = {"qty", "quantity", "item", "items", "price", "amount"}
+    filtered = [ln for ln in cleaned if ln.lower() not in headers]
+
+    items: list[dict] = []
+    i = 0
+    while i < len(filtered):
+        a = filtered[i]
+        b = filtered[i + 1] if i + 1 < len(filtered) else ""
+        c = filtered[i + 2] if i + 2 < len(filtered) else ""
+
+        # Pattern: qty (number), desc (text), price (amount)
+        if _QTY_RE.match(a) and not _AMOUNT_RE.search(a) and (not _QTY_RE.match(b)) and (_AMOUNT_RE.search(c) is not None):
+            items.append({
+                "qty": a,
+                "description": b,
+                "price": _normalize_amount(c),
+            })
+            i += 3
+            continue
+
+        # Pattern: desc (text), price (amount)
+        if (not _QTY_RE.match(a)) and (_AMOUNT_RE.search(b) is not None):
+            items.append({
+                "qty": "",
+                "description": a,
+                "price": _normalize_amount(b),
+            })
+            i += 2
+            continue
+
+        # Otherwise treat as meta spillover and advance
+        i += 1
+
+    return items
 
 
 if __name__ == "__main__":
