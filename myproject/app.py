@@ -55,6 +55,7 @@ def upload():
     raw_lines = result.get("raw_lines") or []
     result["lines_2col"] = _format_lines_to_columns(raw_lines)
     result["structured_items"] = _parse_structured_items(raw_lines)
+    _fill_summary_from_lines(result)
 
     return render_template("result.html", result=result, image_path=str(save_path.relative_to(BASE_DIR)))
 
@@ -86,6 +87,7 @@ def api_ocr():
     raw_lines = result.get("raw_lines") or []
     result["lines_2col"] = _format_lines_to_columns(raw_lines)
     result["structured_items"] = _parse_structured_items(raw_lines)
+    _fill_summary_from_lines(result)
 
     return jsonify(result)
 
@@ -130,6 +132,7 @@ def _format_lines_to_columns(lines: list[str]) -> dict:
 
 
 _QTY_RE = re.compile(r"^\d+(?:\.\d+)?$")
+_ONE_LINE_ITEM_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s+(.+?)\s+(\$?\d{1,3}(?:[,\s]\d{3})*(?:\.\d{1,2})?)\s*$")
 
 
 def _parse_structured_items(lines: list[str]) -> list[dict]:
@@ -146,8 +149,16 @@ def _parse_structured_items(lines: list[str]) -> list[dict]:
         b = filtered[i + 1] if i + 1 < len(filtered) else ""
         c = filtered[i + 2] if i + 2 < len(filtered) else ""
 
-        # Pattern: qty (number), desc (text), price (amount)
-        if _QTY_RE.match(a) and not _AMOUNT_RE.search(a) and (not _QTY_RE.match(b)) and (_AMOUNT_RE.search(c) is not None):
+        # 1) Single-line: "QTY DESC PRICE"
+        m = _ONE_LINE_ITEM_RE.match(a)
+        if m:
+            qty, desc, price = m.groups()
+            items.append({"qty": qty, "description": desc.strip("- "), "price": _normalize_amount(price)})
+            i += 1
+            continue
+
+        # 2) Three lines: qty -> desc -> price
+        if _QTY_RE.match(a) and b and (_AMOUNT_RE.search(c or "") is not None):
             items.append({
                 "qty": a,
                 "description": b,
@@ -156,8 +167,8 @@ def _parse_structured_items(lines: list[str]) -> list[dict]:
             i += 3
             continue
 
-        # Pattern: desc (text), price (amount)
-        if (not _QTY_RE.match(a)) and (_AMOUNT_RE.search(b) is not None):
+        # 3) Two lines: desc -> price
+        if b and (_AMOUNT_RE.search(b) is not None) and not _QTY_RE.match(a):
             items.append({
                 "qty": "",
                 "description": a,
@@ -166,10 +177,64 @@ def _parse_structured_items(lines: list[str]) -> list[dict]:
             i += 2
             continue
 
-        # Otherwise treat as meta spillover and advance
+        # 4) Two lines: qty -> desc (no price yet), look ahead one more for price
+        if _QTY_RE.match(a) and b and not _QTY_RE.match(b):
+            # look ahead
+            c2 = filtered[i + 2] if i + 2 < len(filtered) else ""
+            if _AMOUNT_RE.search(c2 or "") is not None:
+                items.append({"qty": a, "description": b, "price": _normalize_amount(c2)})
+                i += 3
+                continue
+
+        # Otherwise advance safely
         i += 1
 
     return items
+
+
+_RELAXED_DATE_RE = re.compile(r"\b\d{1,2}[^0-9A-Za-z]\d{1,2}[^0-9A-Za-z]\d{2,4}\b")
+
+
+def _fill_summary_from_lines(result: dict) -> None:
+    # Totals fallback from organized lines
+    lines2 = result.get("lines_2col") or {}
+    totals = (lines2.get("totals") or []) if isinstance(lines2, dict) else []
+    def find_total(label: str) -> str | None:
+        for row in totals:
+            if label in row.get("left", "").lower():
+                return row.get("right")
+        return None
+
+    if not (result.get("totals", {}).get("subtotal")):
+        v = find_total("subtotal") or find_total("sub total")
+        if v:
+            result["totals"]["subtotal"] = v
+
+    if not (result.get("totals", {}).get("tax")):
+        v = find_total("tax") or find_total("vat") or find_total("gst")
+        if v:
+            result["totals"]["tax"] = v
+
+    if not (result.get("totals", {}).get("total")):
+        v = find_total("grand total") or find_total("amount due") or find_total("total")
+        if v:
+            result["totals"]["total"] = v
+
+    # Merchant fallback: first meta line or first non-empty top line
+    if not result.get("merchant"):
+        meta = (lines2.get("meta") or []) if isinstance(lines2, dict) else []
+        if meta:
+            result["merchant"] = meta[0].get("left") or meta[0].get("right")
+        elif result.get("raw_lines"):
+            result["merchant"] = next((ln for ln in result["raw_lines"] if ln.strip()), None)
+
+    # Date fallback: relaxed pattern over raw_lines
+    if not result.get("date") and result.get("raw_lines"):
+        for ln in result["raw_lines"]:
+            m = _RELAXED_DATE_RE.search(ln)
+            if m:
+                result["date"] = m.group(0)
+                break
 
 
 if __name__ == "__main__":
